@@ -32,22 +32,34 @@
 //
 // One file, no imports, erasable TypeScript: the grader runs `node /bot/main.ts` with this directory at /bot.
 
-const STEP_MS = 15 * 60_000;
+// ── Parameters ─────────────────────────────────────────────────────────────
+// Every knob in one place. The protocol constants are fixed by the rules; the
+// strategy constants were each settled on the practice window and checked on
+// inverted and time-reversed copies of it (see STRATEGY.md). No value here is
+// a default — changing any of them changes the bot's behaviour.
+
+// Protocol
+const STEP_MS = 15 * 60_000; // one candle step: 15 minutes
 const FEE = 0.003; // 0.3% of every fill, as the rules state
 const HOLD = '{"action":"hold"}';
 
-// The strategy's constants, each one settled on the practice window and checked on inverted and
-// time-reversed copies of it (see STRATEGY.md).
-const MEAN_WIN = 20; // the mean a dip is measured against
+// Regime filter: is the asset in a downtrend at all?
 const REGIME_WIN = 96; // the slow average that says whether an asset is in a downtrend
 const REGIME_BAND = 0.03; // closes must stay above slow * (1 - band)
+
+// Entry: the dip setup and the size it buys
+const MEAN_WIN = 20; // the mean a dip is measured against
 const DIP = 0.02; // a setup arms this far under the mean
 const BUY_PCT = 25; // position size, percent of total holdings
+
+// Exits: hard stop, trailing exit, portfolio brake
 const STOP = 0.02; // hard stop under the fill price
 const LOCKOUT = 24; // steps an asset is locked out after a stop
 const TRAIL_ARM = 0.015; // trailing exit arms this far above the fill
 const TRAIL = 0.015; // and trips this far under the best close since
 const BRAKE = 0.02; // portfolio drawdown that flattens everything for good
+
+// Minimum-participation probe (one trade is required to rank at all)
 const PROBE_STEP = 252; // if nothing has filled by here, place one probe
 const PROBE_PCT = 20;
 const PROBE_HOLD = 20; // steps the probe is held
@@ -105,19 +117,19 @@ function settle(s: AssetState, t: number, open: number): void {
   if (s.pendSide === null) return;
   if (t === s.pendT + STEP_MS) {
     if (s.pendSide === 'buy') {
-      const was = s.qty;
-      const q = (s.pendSpend * (1 - FEE)) / open;
+      const qtyBefore = s.qty;
+      const filledQty = (s.pendSpend * (1 - FEE)) / open;
       btc -= s.pendSpend;
-      s.qty += q;
+      s.qty += filledQty;
       fills++;
-      if (was <= 0 && q > 0) {
+      if (qtyBefore <= 0 && filledQty > 0) {
         s.entry = open;
         s.peakSince = open;
       }
     } else {
-      const q = Math.min(s.pendQty, s.qty);
-      btc += q * open * (1 - FEE);
-      s.qty -= q;
+      const soldQty = Math.min(s.pendQty, s.qty);
+      btc += soldQty * open * (1 - FEE);
+      s.qty -= soldQty;
       fills++;
     }
   }
