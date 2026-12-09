@@ -136,6 +136,20 @@ function settle(s: AssetState, t: number, open: number): void {
   s.pendSide = null;
 }
 
+/** BTC the replay would actually let a new buy spend: the balance less the spends of buys still waiting to fill. */
+function cashAvailable(): number {
+  let reserved = 0;
+  for (const s of assets.values()) if (s.pendSide === 'buy') reserved += s.pendSpend;
+  return btc - reserved;
+}
+
+/** True when a buy of pct% of equity fits the available BTC. The replay rejects a buy whose spend
+ * exceeds that balance (insufficient_btc) while this bot's own ledger would book it as filled, so an
+ * unaffordable signal must not be sent at all: the two ledgers would diverge for the rest of the run. */
+function affordable(pct: number): boolean {
+  return (equityNow() * pct) / 100 <= cashAvailable();
+}
+
 function buy(s: AssetState, pct: number, t: number): string {
   s.pendSide = 'buy';
   s.pendSpend = (equityNow() * pct) / 100;
@@ -192,7 +206,10 @@ function decide(asset: string, t: number, open: number, close: number, stepStart
   }
   if (probed && asset === probeAsset) {
     if (s.qty > 0 && stepIdx >= probeExitStep && s.pendSide === null) return sellAll(s, t);
-    if (s.qty <= 0 && s.pendSide === null && stepIdx < probeExitStep) return buy(s, PROBE_PCT, t);
+    if (s.qty <= 0 && s.pendSide === null && stepIdx < probeExitStep) {
+      if (!affordable(PROBE_PCT)) return HOLD;
+      return buy(s, PROBE_PCT, t);
+    }
   }
 
   if (s.pendSide !== null) return HOLD;
@@ -221,6 +238,9 @@ function decide(asset: string, t: number, open: number, close: number, stepStart
       return HOLD;
     }
     if (close > open) {
+      // No cash for this size: stay armed and hold. Sending the buy would see the replay reject it
+      // while settle() booked a phantom fill on the next candle.
+      if (!affordable(BUY_PCT)) return HOLD;
       s.armed = false;
       return buy(s, BUY_PCT, t);
     }
@@ -248,12 +268,19 @@ function answer(line: string): string {
   ) {
     return HOLD;
   }
+  // A zero (or otherwise non-positive) price is not a candle anything can fill or mark at: settling
+  // a pending buy at an open of 0 would divide by it and poison the ledger with an infinite quantity.
+  // Answer hold and touch no state; the pending order is discarded when the next real candle's time
+  // fails settle()'s next-step check, exactly as the replay rejects an order with no fill candle.
+  const openPx = Number(open) / 1e12;
+  const closePx = Number(close) / 1e12;
+  if (!(openPx > 0) || !(closePx > 0)) return HOLD;
   const stepStart = t !== curT;
   if (stepStart) {
     curT = t as number;
     stepIdx++;
   }
-  return decide(asset, t as number, Number(open) / 1e12, Number(close) / 1e12, stepStart);
+  return decide(asset, t as number, openPx, closePx, stepStart);
 }
 
 /** Every line of stdin, split on "\n" alone and decoded as UTF-8; each is answered before the next is read. */
